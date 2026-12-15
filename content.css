@@ -1,0 +1,70 @@
+/* 阅读窗口内极简可拖动面板：常驻信息 + 终止按钮 + 后台限流提示 */
+.ar-panel {
+  position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
+  width: 250px; padding: 0; overflow: hidden;
+  border-radius: 12px; background: rgba(28, 31, 36, .95); color: #fff;
+  box-shadow: 0 6px 20px rgba(0,0,0,.28);
+  font: 12px/1.5 system-ui, sans-serif;
+  pointer-events: auto;
+}
+.ar-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 10px 9px 10px; background: rgba(255,255,255,.06);
+  cursor: move; user-select: none;
+}
+.ar-grip { color: #8b9199; font-size: 14px; letter-spacing: -2px; cursor: move; }
+.ar-title { font-weight: 600; font-size: 13px; }
+.ar-state {
+  margin-left: auto; padding: 2px 8px; border-radius: 999px;
+  background: #4b5563; color: #fff; font-size: 11px;
+}
+.ar-state.on { background: #2ea44f; }
+.ar-state.done { background: #57606a; }
+.ar-fold {
+  border: 0; background: transparent; color: #c9cdd4; cursor: pointer;
+  font-size: 16px; line-height: 1; padding: 0 2px;
+}
+.ar-fold:hover { color: #fff; }
+.ar-body { padding: 10px 12px 12px; }
+.ar-panel.folded .ar-body { display: none; }
+
+.ar-warn {
+  margin-bottom: 9px; padding: 7px 9px; border-radius: 6px;
+  background: rgba(210,153,34,.20); color: #f0d58b; font-size: 11px; line-height: 1.5;
+}
+.ar-warn[hidden] { display: none; }
+
+.ar-prog-row { display: flex; justify-content: space-between; align-items: baseline; }
+.ar-prog { font-weight: 600; font-size: 13px; }
+.ar-round { color: #9aa0a6; font-size: 11px; }
+.ar-track {
+  height: 5px; margin: 8px 0 10px; border-radius: 999px;
+  background: rgba(255,255,255,.16); overflow: hidden;
+}
+.ar-fill {
+  height: 100%; width: 0; border-radius: 999px;
+  background: #4c8bf5; transition: width .3s ease;
+}
+
+.ar-elapsed-row {
+  display: flex; justify-content: space-between; align-items: baseline;
+  padding: 8px 10px; border-radius: 8px;
+  background: rgba(76,139,245,.14);
+}
+.ar-elapsed-row .ar-k { color: #b9c2cd; font-size: 11px; }
+.ar-elapsed-row .ar-v { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: .5px; }
+
+.ar-ctrl {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid rgba(255,255,255,.12);
+}
+.ar-ctrl button {
+  border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer;
+  font: 12px/1.4 system-ui, sans-serif;
+  white-space: nowrap;
+}
+.ar-restart { background: rgba(255,255,255,.14); color: #fff; }
+.ar-restart:hover { background: rgba(255,255,255,.24); }
+.ar-exit { margin-left: auto; background: #c0392b; color: #fff; }
+.ar-exit:hover { background: #a93226; }
