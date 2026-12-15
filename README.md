@@ -20,13 +20,12 @@
 1. 地址栏输入 `chrome://extensions`（Edge 为 `edge://extensions`，QQ 浏览器在扩展管理入口）。
 2. 打开右上角「开发者模式」。
 3. 点「加载已解压的扩展程序」，选择 `XXTauto_reader.zip` 文件夹。
-4. 打开学习通课程章节页面即可（首次安装或替换旧版后建议刷新一次页面）。
+4. 打开进入学习通课程章节包含PPT的页面即可（首次安装或替换旧版后建议刷新一次页面）。
 
 **Firefox**
-
 1. 地址栏输入 `about:debugging#/runtime/this-firefox`。
 2. 点「临时载入附加组件」，选择 `XXTauto_reader.zip/manifest.json`。
-3. 打开学习通课程章节页面即可。
+3. 打开进入学习通课程章节包含PPT的页面即可。
 
 ## 版本更新与发布
 
