@@ -47,7 +47,11 @@
 powershell -ExecutionPolicy Bypass -File .\release.ps1 -Notes "本次更新说明"
 ```
 
-脚本依次完成：同步 `version.json` 的 version/date/notes/链接 → 打包 `dist/chaoxing-auto-reader.zip`（`manifest.json` 在 zip 根目录）→ `git commit` + `tag` + `push` → `gh release create` 上传固定资产名。
+脚本依次完成：同步 `version.json` 的 version/date/notes/链接 → 打包 `dist/chaoxing-auto-reader.zip`（`manifest.json` 在 zip 根目录）→ `git commit` + `tag` + `push` → 发布 Release 并上传资产。
+
+发布分支有两套实现：装了 `gh` CLI 用 `gh release create`；没装就用 `git credential fill` 读本机缓存的 GitHub 凭据直接调 REST API（同 tag 的 Release 会复用，同名旧资产先删再传，可安全重跑）。两条路都不可用时才回退为打印网页操作步骤。
+
+**改压缩包名**：只改 `release.ps1` 顶部的 `$zipName` 一行，`version.json` 的 `downloads` 地址与 Release 资产名会跟着变；改完提交推送即可。已有 Release 里的旧附件名不会自动改，需要在 GitHub 网页上删掉旧附件再传新名字的包。
 
 用户侧更新：打开面板 → 顶部「可更新」→ 下载更新 → 解压覆盖插件文件夹 → 扩展管理页点「重新加载」。
 
