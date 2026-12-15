@@ -1,7 +1,7 @@
 {
   "version": "2.6.1",
   "date": "2026-12-15",
-  "notes": "新增 GitHub 版本检测：打开面板即可看到新版本提示并一键下载更新包。",
+  "notes": "测试版本更新通道；安装包更名为 XXTauto_reader.zip",
   "page": "https://github.com/Lht-revo/XXTauto_reader/releases/latest",
   "downloads": [
     "https://github.com/Lht-revo/XXTauto_reader/releases/latest/download/XXTauto_reader.zip"
