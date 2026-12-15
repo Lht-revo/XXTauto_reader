@@ -1,23 +1,4 @@
-﻿<#
-  release.ps1 — 一条命令把新版本推到 GitHub
-
-  用法：
-    powershell -ExecutionPolicy Bypass -File .\release.ps1
-    powershell -ExecutionPolicy Bypass -File .\release.ps1 -Notes "修复多 PDF 切换进度不重置"
-    powershell -ExecutionPolicy Bypass -File .\release.ps1 -SkipPush     # 只本地打包，不提交不推送
-
-  做四件事：
-    1. 校验 manifest.json 版本号，并把 version.json 的 version / date / notes / 链接同步成一致
-    2. 打包 zip（manifest.json 在根目录，排除 README/version.json/脚本/LICENSE/.gitignore）
-    3. git commit + tag + push
-    4. 发 Release 并上传 zip：
-       - 有 gh CLI：gh release create
-       - 没有 gh：用 git credential fill 取本机缓存的 GitHub 凭据，直接调 REST API
-         （已有同 tag 的 Release 就复用并更新说明，同名旧资产先删再传，可安全重跑）
-
-  想改压缩包名：只改下面 $zipName 一行，version.json 的下载地址与 Release 资产名会自动跟着变。
-  前置：git 已配置好凭据（能 git push 即可）；gh CLI 可选；Windows 10 1803+ 自带 curl.exe。
-#>
+﻿
 param(
   [string]$Notes = '',
   [string]$Repo = '',
@@ -28,9 +9,7 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location $root
 
-# ======== 压缩包名（改包名只改这一行） ========
-$zipName = 'chaoxing-auto-reader.zip'
-# ============================================
+$zipName = 'XXTauto_reader.zip'
 
 $manifestPath = Join-Path $root 'manifest.json'
 $versionPath = Join-Path $root 'version.json'
@@ -42,7 +21,7 @@ foreach ($p in @($manifestPath, $versionPath, $bgPath)) {
 
 # ---------- 辅助函数 ----------
 
-# 从 git 凭据管理器读取 github.com 的 token（不弹窗；读不到返回空串）
+
 function Get-GitHubToken {
   $oldPrompt = $env:GIT_TERMINAL_PROMPT
   $oldGcm = $env:GCM_INTERACTIVE
@@ -103,7 +82,7 @@ function Publish-ReleaseByApi {
   $assetName = Split-Path $AssetPath -Leaf
   $api = "https://api.github.com/repos/$Repo"
 
-  # 1) 已有同 tag 的 Release 就复用并更新说明，否则新建
+ 
   $rel = $null
   $r = Invoke-GitHubApi -Method 'GET' -Url "$api/releases/tags/$Tag" -Token $token
   if ($r.code -eq '200') { $rel = $r.raw | ConvertFrom-Json }
@@ -122,7 +101,7 @@ function Publish-ReleaseByApi {
     Write-Host "[api] 已创建 Release $Tag（id=$($rel.id)）"
   }
 
-  # 2) 同名旧资产先删掉，保证脚本可以重复执行
+  #
   foreach ($a in @($rel.assets)) {
     if ($a -and $a.name -eq $assetName) {
       $d = Invoke-GitHubApi -Method 'DELETE' -Url "$api/releases/assets/$($a.id)" -Token $token
@@ -131,7 +110,7 @@ function Publish-ReleaseByApi {
     }
   }
 
-  # 3) 上传 zip（curl --data-binary 二进制安全）
+  # 3) 上传 zip
   $respFile = Join-Path $env:TEMP ('ar-asset-' + [guid]::NewGuid().ToString('N') + '.json')
   $uploadUrl = "https://uploads.github.com/repos/$Repo/releases/$($rel.id)/assets?name=$assetName"
   $code = [string](& curl.exe -sS --max-time 180 -X POST `
@@ -160,7 +139,7 @@ $rawVer = Get-Content $versionPath -Raw -Encoding UTF8
 $oldVer = ([regex]::Match($rawVer, '"version"\s*:\s*"([^"]*)"')).Groups[1].Value
 if ($oldVer -ne $ver) { Write-Host "[sync] version.json: $oldVer -> $ver" }
 
-# 占位符未替换时直接拦下，避免发出一个用户端永远 404 的版本
+
 if ((Get-Content $bgPath -Raw -Encoding UTF8) -match 'YOUR_GITHUB_USER' -or $rawVer -match 'YOUR_GITHUB_USER') {
   throw '仍存在 YOUR_GITHUB_USER 占位符：请先改 background.js 的 AR_REPO 与 version.json 的链接。'
 }
