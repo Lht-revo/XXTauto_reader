@@ -1,7 +1,7 @@
 {
-  "version": "2.6.1",
+  "version": "2.6.2",
   "date": "2026-12-15",
-  "notes": "测试版本更新通道；安装包更名为 XXTauto_reader.zip",
+  "notes": "优化运行机制",
   "page": "https://github.com/Lht-revo/XXTauto_reader/releases/latest",
   "downloads": [
     "https://github.com/Lht-revo/XXTauto_reader/releases/latest/download/XXTauto_reader.zip"

@@ -16,6 +16,10 @@
  *   - auto  模式：优先 click，找不到按钮时回退 wheel。
  *   停留时间 = 基准 interval + 函数生成的随机偏移(1000~5000ms)，每次翻页重新抽取。
  *   页面检测同时支持：图片序列型 PDF（预渲染 PNG）与文本型 PDF（PDF.js canvas/textLayer）。
+ *
+ * 后台保活（v2.6.2）：阅读期间循环播放一段 20Hz 极低频音频（人耳与笔记本扬声器基本无感），
+ *   使浏览器判定标签页「正在播放音频」，从而豁免后台标签页的定时器限流（60s/页）。
+ *   仅在阅读运行时开启，终止/暂停时关闭；播放被自动播放策略拒绝时静默失败，不影响主流程。
  */
 (() => {
   'use strict';
@@ -66,7 +70,7 @@
     'a[title*="下一页"]', 'button[title*="下一页"]',
     '[class*="nextPage"]', '[class*="pageNext"]', '[aria-label*="下一页"]'
   ];
-  const HIDE_TIP = '浏览器已最小化或切换标签，后台可能被限流导致阅读变慢，请保持窗口在前台。';
+  const HIDE_TIP = '已切换标签或最小化：本插件已启用音频保活以尽量维持速度，若仍变慢请保持窗口在前台。';
 
   function log(...a) { console.log('[AutoReader]', ...a); }
   function status(text, level = 'info') {
@@ -130,6 +134,49 @@
     function beginTiming() { if (ui.startTs == null) ui.startTs = Date.now(); }
     function endTiming() { ui.startTs = null; }
 
+    // ---- 后台保活：循环播放 20Hz 极低频音频，使标签页被判定为「正在播放音频」----
+    // Chrome/Edge 对后台标签页的 setTimeout 限流（隐藏数分钟后降为 ~60s/次）不适用于
+    // 正在播放音频的标签页；借此可让切标签/最小化后仍按正常节奏翻页。
+    // 音频是人耳与笔记本扬声器基本无感的低频正弦波，音量极低；只在阅读运行时开启。
+    const keepAlive = { audio: null, active: false };
+    function buildKeepAliveAudio() {
+      if (keepAlive.audio) return keepAlive.audio;
+      try {
+        const a = new Audio(AR.runtime.getURL('keepalive.wav'));
+        a.loop = true;
+        a.volume = 0.06; // 极低音量，几乎听不到
+        a.preload = 'auto';
+        a.setAttribute('aria-hidden', 'true');
+        a.style.display = 'none';
+        (document.body || document.documentElement).appendChild(a); // 插入 DOM，确保媒体会话被浏览器识别
+        keepAlive.audio = a;
+      } catch (e) { log('保活音频创建失败：', e); }
+      return keepAlive.audio;
+    }
+    function startKeepAlive() {
+      if (keepAlive.active) return; // 幂等：STATE 消息频繁到达，避免重复 play
+      keepAlive.active = true;
+      const a = buildKeepAliveAudio();
+      if (!a) return;
+      try {
+        const p = a.play();
+        if (p && typeof p.catch === 'function') p.catch(() => { log('保活音频被自动播放策略拦截，静默降级'); });
+      } catch (e) { log('保活音频播放失败：', e); }
+    }
+    function stopKeepAlive() {
+      if (!keepAlive.active && !(keepAlive.audio && !keepAlive.audio.paused)) return;
+      keepAlive.active = false;
+      const a = keepAlive.audio;
+      if (!a) return;
+      try { a.pause(); a.currentTime = 0; } catch (_) {}
+    }
+    // 切回前台时若仍在阅读，补一次播放（部分浏览器前台恢复会暂停媒体）
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && keepAlive.active && keepAlive.audio && keepAlive.audio.paused) {
+        try { keepAlive.audio.play().catch(() => {}); } catch (_) {}
+      }
+    });
+
     function makeDraggable(el, handle) {
       let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
       handle.addEventListener('mousedown', (e) => {
@@ -190,6 +237,7 @@
         e.stopPropagation();
         AR.runtime.sendMessage({ type: 'EXIT' }).catch(() => {});
         endTiming();
+        stopKeepAlive();
         el.hidden = true;
         status('已终止自动阅读', 'warn');
       });
@@ -232,20 +280,20 @@
         ui.frameCount = msg.frameCount; ui.activeNo = msg.activeFrameNo;
         ui.loop = !!msg.loop;
         ui.finished = !!msg.finished; ui.running = msg.running !== false;
-        if (ui.running && ui.frameCount > 0) ensurePanel();
-        else if (ui.panel) ui.panel.hidden = true;
+        if (ui.running && ui.frameCount > 0) { ensurePanel(); startKeepAlive(); }
+        else { if (ui.panel) ui.panel.hidden = true; stopKeepAlive(); }
         updatePanel();
         return;
       }
       if (msg.type === 'TOGGLE') {
-        if (msg.running) { ui.running = true; beginTiming(); }
-        else { ui.running = false; endTiming(); if (ui.panel) ui.panel.hidden = true; }
+        if (msg.running) { ui.running = true; beginTiming(); startKeepAlive(); }
+        else { ui.running = false; endTiming(); stopKeepAlive(); if (ui.panel) ui.panel.hidden = true; }
       }
     });
 
     refreshCfg().then(() => {
       ui.loop = !!cfg.loop;
-      if (cfg.running) beginTiming();
+      if (cfg.running) { beginTiming(); startKeepAlive(); }
       AR.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => {});
     });
     return; // 顶层帧到此为止

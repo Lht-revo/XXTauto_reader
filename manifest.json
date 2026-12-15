@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "自动阅读",
-  "version": "2.6.1",
+  "version": "2.6.2",
   "description": "检测课程章节内多个PDF任务点，依次逐页阅读，每页叠加随机停留，显示时长。兼容 Chrome/Edge/QQ浏览器/Firefox",
   "browser_specific_settings": {
     "gecko": {
@@ -31,6 +31,6 @@
     }
   ],
   "web_accessible_resources": [
-    { "resources": ["page.js"], "matches": ["<all_urls>"] }
+    { "resources": ["page.js", "keepalive.wav"], "matches": ["<all_urls>"] }
   ]
 }
