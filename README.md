@@ -32,37 +32,14 @@
 
 插件内置版本检测：打开工具栏面板时比对远端 `version.json`，有新版本会在面板顶部显示「可更新」，点「下载更新」直接把更新包存到下载目录。
 
-### 首次部署（只做一次）
 
-1. 把 `background.js` 顶部的 `AR_REPO` 改成你的仓库，如 `zhangsan/chaoxing-auto-reader`。
-2. `version.json` 的 `page` / `downloads` 指向同一仓库（跑一次 `release.ps1` 会自动改写）。
-3. 建仓并推送：`git init -b main` → `git add -A` → `git commit -m init` → `gh repo create chaoxing-auto-reader --public --source=. --push`。
-
-检测并发走三路镜像（`raw.githubusercontent.com` / `cdn.jsdelivr.net` / `gcore.jsdelivr.net`），取版本号最大的结果，国内网络也可用。
-
-### 发新版本（每次）
-
-```powershell
-# 1. 先把 manifest.json 的 version 递增（如 2.6.0 -> 2.6.1）
-powershell -ExecutionPolicy Bypass -File .\release.ps1 -Notes "本次更新说明"
-```
-
-脚本依次完成：同步 `version.json` 的 version/date/notes/链接 → 打包 `dist/chaoxing-auto-reader.zip`（`manifest.json` 在 zip 根目录）→ `git commit` + `tag` + `push` → 发布 Release 并上传资产。
-
-发布分支有两套实现：装了 `gh` CLI 用 `gh release create`；没装就用 `git credential fill` 读本机缓存的 GitHub 凭据直接调 REST API（同 tag 的 Release 会复用，同名旧资产先删再传，可安全重跑）。两条路都不可用时才回退为打印网页操作步骤。
-
-**改压缩包名**：只改 `release.ps1` 顶部的 `$zipName` 一行，`version.json` 的 `downloads` 地址与 Release 资产名会跟着变；改完提交推送即可。已有 Release 里的旧附件名不会自动改，需要在 GitHub 网页上删掉旧附件再传新名字的包。
-
-用户侧更新：打开面板 → 顶部「可更新」→ 下载更新 → 解压覆盖插件文件夹 → 扩展管理页点「重新加载」。
 
 ### 说明与限制
 
-- 版本比较只看 `version`，`version.json` 必须与 `manifest.json` 一致；文件必须是 UTF-8 **无 BOM**（`release.ps1` 已处理），否则 `JSON.parse` 会失败。
-- 未上架商店的扩展没有静默升级通道，下载后必须手动覆盖 + 重新加载。
 - 检查时机：安装/升级时一次，之后每 6 小时一次（`chrome.alarms`），打开面板时若缓存超过 6 小时会补查。
 - 图标角标出现 `NEW` 表示有可用更新。
 
-## v2.5.0 改造
+## v2.5.0 
 
 ### 1. 同时支持图片型与文本型 PDF
 
