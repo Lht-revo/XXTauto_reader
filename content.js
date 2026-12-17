@@ -7,7 +7,7 @@
  *   background        = 按 frameId 维护 PDF 队列，同一时刻只 ACTIVATE 一个帧，
  *                       收到 FRAME_DONE 后自动切换到下一个。
  *
- * 计时：顶层帧 startTs 只在「启动/终止」时变更；从头开始、循环、切换 PDF 都不清零。
+ * 计时：顶层帧 startTs 只在「启动/终止」时变更；循环重头、切换 PDF 都不清零。
  *
  * 仿真翻页（v2.4.0）：
  *   - wheel 模式：主世界脚本(page.js)派发真实 wheel 事件 + scrollIntoView(smooth)，
@@ -17,9 +17,11 @@
  *   停留时间 = 基准 interval + 函数生成的随机偏移(1000~5000ms)，每次翻页重新抽取。
  *   页面检测同时支持：图片序列型 PDF（预渲染 PNG）与文本型 PDF（PDF.js canvas/textLayer）。
  *
- * 后台保活（v2.6.2）：阅读期间循环播放一段 20Hz 极低频音频（人耳与笔记本扬声器基本无感），
+ * 后台保活（v2.6.3）：阅读期间循环播放一段 20Hz 极低频音频（人耳与笔记本扬声器基本无感），
  *   使浏览器判定标签页「正在播放音频」，从而豁免后台标签页的定时器限流（60s/页）。
- *   仅在阅读运行时开启，终止/暂停时关闭；播放被自动播放策略拒绝时静默失败，不影响主流程。
+ *   并申请 Screen Wake Lock 阻止显示器息屏——息屏会让 document.hidden=true，
+ *   学习通埋点脚本据此停发 s=2，导致该时段不计入阅读时长。
+ *   仅在阅读运行时开启，终止/暂停时关闭；不被支持或被拒时静默降级，不影响主流程。
  */
 (() => {
   'use strict';
@@ -30,9 +32,8 @@
   const AR = (typeof browser !== 'undefined' && browser && browser.runtime &&
     typeof browser.runtime.getURL === 'function') ? browser : chrome;
 
-  // 三处 DEFAULTS 必须与 popup.js / background.js 保持一致
-  // jitter 不再由配置提供，改由 randomOffset() 函数生成；turnMode 固定为 auto；loop 由工具栏面板配置
-  const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: false };
+ 
+  const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: true };
   let cfg = { ...DEFAULTS };
 
   // 文本型 PDF（PDF.js 渲染）页容器：canvas + textLayer 结构
@@ -127,7 +128,7 @@
     const ui = {
       index: 0, total: 0, round: 1,
       frameCount: 0, activeNo: 0,
-      loop: false, finished: false, running: true,
+      loop: true, finished: false, running: true,
       startTs: null, panel: null
     };
     function elapsedMs() { return ui.startTs != null ? Date.now() - ui.startTs : 0; }
@@ -157,11 +158,13 @@
       if (keepAlive.active) return; // 幂等：STATE 消息频繁到达，避免重复 play
       keepAlive.active = true;
       const a = buildKeepAliveAudio();
-      if (!a) return;
-      try {
-        const p = a.play();
-        if (p && typeof p.catch === 'function') p.catch(() => { log('保活音频被自动播放策略拦截，静默降级'); });
-      } catch (e) { log('保活音频播放失败：', e); }
+      if (a) {
+        try {
+          const p = a.play();
+          if (p && typeof p.catch === 'function') p.catch(() => { log('保活音频被自动播放策略拦截，静默降级'); });
+        } catch (e) { log('保活音频播放失败：', e); }
+      }
+      acquireScreenLock();
     }
     function stopKeepAlive() {
       if (!keepAlive.active && !(keepAlive.audio && !keepAlive.audio.paused)) return;
@@ -169,11 +172,44 @@
       const a = keepAlive.audio;
       if (!a) return;
       try { a.pause(); a.currentTime = 0; } catch (_) {}
+      releaseScreenLock();
     }
-    // 切回前台时若仍在阅读，补一次播放（部分浏览器前台恢复会暂停媒体）
+
+    // ---- 屏幕常亮锁（Screen Wake Lock）----
+    // 音频保活只能绕过定时器限流，阻止不了显示器息屏。息屏会让 document.hidden=true，
+    // 学习通埋点脚本 addPoint.js 的 `if(document.hidden) return;` 随即停发 s=2，
+    // 该时段翻页不计入阅读时长。Wake Lock 由浏览器向系统申请常亮，CPU 开销近乎为零。
+    let wakeLockSentinel = null;
+    let wakeLockWanted = false;
+    async function acquireScreenLock() {
+      wakeLockWanted = true;
+      if (wakeLockSentinel || !('wakeLock' in navigator)) return;
+      try {
+        const sentinel = await navigator.wakeLock.request('screen');
+        // 申请期间可能已被停止，若已不需要则立即释放
+        if (!wakeLockWanted) { try { sentinel.release(); } catch (_) {} return; }
+        wakeLockSentinel = sentinel;
+        sentinel.addEventListener('release', () => {
+          // 系统可能因切后台/低电量释放；仍需要且可见时自动重申请
+          if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+          if (wakeLockWanted && !document.hidden) acquireScreenLock();
+        });
+      } catch (_) { /* 不支持或被拒：静默降级，不影响翻页 */ }
+    }
+    function releaseScreenLock() {
+      wakeLockWanted = false;
+      const s = wakeLockSentinel;
+      wakeLockSentinel = null;
+      if (s) { try { s.release().catch(() => {}); } catch (_) {} }
+    }
+
+    // 切回前台时若仍在阅读，补一次播放（部分浏览器前台恢复会暂停媒体）并重新申请常亮锁
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && keepAlive.active && keepAlive.audio && keepAlive.audio.paused) {
-        try { keepAlive.audio.play().catch(() => {}); } catch (_) {}
+      if (!document.hidden && keepAlive.active) {
+        if (keepAlive.audio && keepAlive.audio.paused) {
+          try { keepAlive.audio.play().catch(() => {}); } catch (_) {}
+        }
+        acquireScreenLock();
       }
     });
 
@@ -215,8 +251,8 @@
           '<div class="ar-prog-row"><span class="ar-prog">第 0 / 0 页</span><span class="ar-round">第 1 轮</span></div>' +
           '<div class="ar-track"><div class="ar-fill"></div></div>' +
           '<div class="ar-elapsed-row"><span class="ar-k">已阅读时长</span><span class="ar-v ar-elapsed">00:00</span></div>' +
+          '<div class="ar-note">循环阅读已开启，读完自动从头开始</div>' +
           '<div class="ar-ctrl">' +
-            '<button class="ar-restart" type="button">从头开始</button>' +
             '<button class="ar-exit" type="button">终止</button>' +
           '</div>' +
         '</div>';
@@ -227,11 +263,6 @@
         e.stopPropagation();
         el.classList.toggle('folded');
         e.currentTarget.textContent = el.classList.contains('folded') ? '+' : '−';
-      });
-      el.querySelector('.ar-restart').addEventListener('click', (e) => {
-        e.stopPropagation();
-        AR.runtime.sendMessage({ type: 'CMD_RESTART' }).catch(() => {});
-        status('已从头开始阅读（时长继续累计）', 'info');
       });
       el.querySelector('.ar-exit').addEventListener('click', (e) => {
         e.stopPropagation();
@@ -533,12 +564,6 @@
     if (msg.type === 'DEACTIVATE') {
       worker.active = false;
       stopTicker();
-      return;
-    }
-    if (msg.type === 'RESET') {
-      worker.index = 0;
-      worker.idle = 0;
-      if (worker.active) startTicker();
       return;
     }
     if (msg.type === 'TOGGLE') {

@@ -5,13 +5,15 @@ const AR = (typeof browser !== 'undefined' && browser && browser.runtime &&
   typeof browser.runtime.getURL === 'function') ? browser : chrome;
 
 // 与 content.js / background.js 的 DEFAULTS 保持一致
-// 随机偏移由 content.js 的 randomOffset() 函数生成，不在面板配置；loop 由本面板开关配置
-const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: false };
+// 随机偏移由 content.js 的 randomOffset() 函数生成，不在面板配置；
+// loop 固定开启（只提示、不设开关），并强制写回以覆盖旧版本的 false 配置
+const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: true };
 
 async function load() {
   const cfg = { ...DEFAULTS, ...(await AR.storage.sync.get(null)) };
+  // 旧版本可能保存过 loop=false，这里统一纠正为开启
+  if (!cfg.loop) { cfg.loop = true; await save({ loop: true }); }
   $('interval').value = cfg.interval;
-  $('loop').checked = !!cfg.loop;
   setRunningUI(cfg.running);
 }
 
@@ -41,16 +43,11 @@ $('toggle').addEventListener('click', async () => {
   setStatus(running ? '已启动，检测中…' : '已终止插件运行', running ? 'ok' : 'warn');
 });
 
-['interval', 'loop'].forEach((key) => {
-  $(key).addEventListener('change', async (e) => {
-    let v;
-    if (key === 'interval') v = Math.max(200, Number(e.target.value) || DEFAULTS.interval);
-    else v = e.target.checked;
-    if (typeof v === 'number') e.target.value = v;
-    await save({ [key]: v });
-    if (key === 'loop') AR.runtime.sendMessage({ type: 'CMD_LOOP', loop: v }).catch(() => {});
-    await sendToContent({ type: 'CONFIG' });
-  });
+$('interval').addEventListener('change', async (e) => {
+  const v = Math.max(200, Number(e.target.value) || DEFAULTS.interval);
+  e.target.value = v;
+  await save({ interval: v });
+  await sendToContent({ type: 'CONFIG' });
 });
 
 $('clear').addEventListener('click', async () => {

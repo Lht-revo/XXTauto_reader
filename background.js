@@ -1,9 +1,9 @@
 // Service Worker（Chromium）/ Event Page（Firefox）：集中调度器。
 // 顶层帧(frameId=0)=唯一面板；各 PDF iframe 帧=执行器。
 // 同一时刻只激活一个 iframe 逐页阅读，读完自动切换到章节里的下一个 PDF；
-// 整章读完默认结束；若在工具栏面板开启「循环阅读」，则回到第 1 个重新开始（轮次 +1）。
+// 整章读完后自动回到第 1 个重新开始（轮次 +1）；
 // 与 popup.js / content.js 的 DEFAULTS 保持一致；随机偏移由内容脚本函数生成。
-const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: false };
+const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: true };
 
 // 跨浏览器 API 兼容层：Chromium 系用 chrome.*；Firefox 用 browser.*（原生 Promise）
 const AR = (typeof browser !== 'undefined' && browser && browser.runtime &&
@@ -88,7 +88,7 @@ async function arCheckUpdate(force) {
 
   let state;
   if (!best) {
-    // 全部镜像失败：保留上一次的成功结果，只标记 error，避免把「已可更新」提示擦掉
+    
     state = {
       checkedAt: Date.now(),
       current,
@@ -117,7 +117,7 @@ async function arCheckUpdate(force) {
   return state;
 }
 
-// 下载更新包：优先 downloads API（落到下载目录、带文件名），失败回退新标签页
+// 下载更新包：优先 downloads 
 async function arDownloadUpdate(url, version) {
   if (!url) return { ok: false, error: '未配置下载地址' };
   const filename = 'chaoxing-auto-reader' + (version ? '-' + version : '') + '.zip';
@@ -162,13 +162,13 @@ function freshSession() {
     activeSince: 0,
     index: 0, total: 0,
     round: 1,
-    loop: false,
+    loop: true,
     running: true,
     finished: false
   };
 }
 
-// 帧是否已失效：不存在、已读完、或长时间无上报（被用户手动关闭）
+// 帧是否已失效：不存在、已读完、或长时间无上报
 function frameStale(f) {
   return !f || f.done || !f.lastTs || (Date.now() - f.lastTs > STALE_MS);
 }
@@ -184,7 +184,7 @@ function sendToFrame(tabId, frameId, msg) {
 }
 
 // 探活指定帧：iframe 已被销毁时 sendMessage 会立即 reject，据此判定该 PDF 已关闭，
-// 立刻让位给新就绪的帧（解决「关闭 A 后 12s 内打开 B，B 一直排队」）。
+// 立刻让位给新就绪的帧
 function probeActive(tabId, frameId) {
   const dead = () => {
     const s = sessions.get(tabId);
@@ -308,13 +308,6 @@ AR.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'EXIT') { broadcastRunning(false); return; }
   if (msg.type === 'START') { broadcastRunning(true); return; }
   if (msg.type === 'STATUS') { AR.runtime.sendMessage(msg).catch(() => {}); return; }
-  if (msg.type === 'CMD_LOOP') {
-    const loop = !!msg.loop;
-    AR.storage.sync.set({ loop });
-    sessions.forEach((s) => { s.loop = loop; });
-    sessions.forEach((_, id) => broadcastState(id));
-    return;
-  }
 
   if (tabId == null) return;
 
@@ -387,15 +380,6 @@ AR.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'GET_STATE') { broadcastState(tabId); return; }
 
-  if (msg.type === 'CMD_RESTART') {
-    const s = getSession(tabId);
-    s.frames.forEach(f => { f.done = false; });
-    s.round = 1; s.index = 0; s.finished = false;
-    if (s.activeFrameId == null) activateNext(tabId);
-    else sendToFrame(tabId, s.activeFrameId, { type: 'RESET' });
-    broadcastState(tabId);
-    return;
-  }
 });
 
 AR.tabs.onRemoved.addListener((tabId) => sessions.delete(tabId));

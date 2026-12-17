@@ -64,7 +64,10 @@
   font: 12px/1.4 system-ui, sans-serif;
   white-space: nowrap;
 }
-.ar-restart { background: rgba(255,255,255,.14); color: #fff; }
-.ar-restart:hover { background: rgba(255,255,255,.24); }
+.ar-note {
+  font: 11px/1.4 system-ui, sans-serif;
+  color: rgba(255,255,255,.72);
+  margin-top: 8px;
+}
 .ar-exit { margin-left: auto; background: #c0392b; color: #fff; }
 .ar-exit:hover { background: #a93226; }
