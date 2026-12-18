@@ -151,11 +151,18 @@ AR.runtime.onStartup.addListener(() => {
 
 const sessions = new Map(); // tabId -> session
 
+// 运行态 epoch：每次 START/EXIT 自增，用于丢弃在途的 FRAME_READY 竞态消息
+let runningEpoch = 0;
+// 最近一次终止时刻：onUpdated 的自动恢复在此窗口内跳过，避免 EXIT 写入 storage 的竞态
+let lastStopAt = 0;
+
 // 帧失效判定阈值：一页停留最长约 6.5s，留足余量。超过该时长无任何上报，
 // 视为该 PDF 已被关闭（iframe 销毁）或已被页面替换。
 const STALE_MS = 12000;
 
-function freshSession() {
+// 新建会话默认 running=false：只有显式 START 或后台 storage 确认为运行时才置 true，
+// 避免 Service Worker 重启（sessions 丢失）后新建会话把已终止的阅读“复活”。
+function freshSession(running = false) {
   return {
     frames: [],          // [{frameId, pages, done, lastTs}]
     activeFrameId: null,
@@ -163,7 +170,7 @@ function freshSession() {
     index: 0, total: 0,
     round: 1,
     loop: true,
-    running: true,
+    running: !!running,
     finished: false
   };
 }
@@ -249,12 +256,15 @@ function activateNext(tabId) {
 }
 
 async function broadcastRunning(running) {
-  await AR.storage.sync.set({ running });
+  runningEpoch += 1; // 使在途的 FRAME_READY 竞态消息失效
+  if (!running) lastStopAt = Date.now();
+  // storage 写入失败也要继续广播 TOGGLE，不能因为这一步异常导致终止消息发不出去
+  try { await AR.storage.sync.set({ running }); } catch (_) { /* 降级：仍广播内存态 */ }
   const tabs = await AR.tabs.query({});
   for (const t of tabs) {
     if (!t.url || !/^https?:/.test(t.url)) continue;
     if (running) {
-      sessions.set(t.id, freshSession());
+      sessions.set(t.id, freshSession(true));
     } else {
       const s = sessions.get(t.id);
       if (s) {
@@ -268,6 +278,43 @@ async function broadcastRunning(running) {
     try { await AR.tabs.sendMessage(t.id, { type: 'TOGGLE', running }); }
     catch (_) { /* 未注入或帧尚未就绪 */ }
   }
+}
+
+// FRAME_READY 以后台 storage.sync.running 为唯一权威，而非内容脚本可能过期的 cfg.running；
+// 并校验 epoch，丢弃与 START/EXIT 并发到达的陈旧注册，避免终止后会话被“复活”。
+async function handleFrameReady(msg, tabId, frameId) {
+  const epoch = runningEpoch;
+  let storedRunning;
+  try { storedRunning = (await AR.storage.sync.get('running')).running; } catch (_) { storedRunning = undefined; }
+  if (epoch !== runningEpoch) return; // 期间发生过 START/EXIT，丢弃本次注册
+  const s = getSession(tabId);
+  s.running = storedRunning === undefined ? (msg.running !== false) : (storedRunning !== false);
+  s.loop = !!msg.loop;
+  if (!s.running) { sendToFrame(tabId, frameId, { type: 'DEACTIVATE' }); return; }
+  let f = s.frames.find(x => x.frameId === frameId);
+  if (!f) { f = { frameId, pages: msg.pages, done: false, lastTs: Date.now() }; s.frames.push(f); }
+  else {
+    // 同一帧重新检测到任务点（例如用户关闭该 PDF 后重新打开）：必须复位 done，
+    // 否则旧记录仍是「已读完」，新页数永远得不到激活。
+    f.pages = msg.pages; f.done = false; f.lastTs = Date.now();
+  }
+
+  // 当前活动帧若已被关闭/超时，立即让位给这个新就绪的帧。
+  // 这是「关闭一个 PDF 后打开另一个，识别不到页数」的直接修复点。
+  if (s.activeFrameId != null && s.activeFrameId !== frameId) {
+    const af = s.frames.find(x => x.frameId === s.activeFrameId);
+    if (frameStale(af)) {
+      if (af) af.done = true;
+      s.activeFrameId = null;
+    } else {
+      // 活动帧看似仍在阅读，但也可能刚被用户关闭：探活一次，
+      // 帧已销毁会立刻 reject，从而让位给这个新帧。
+      probeActive(tabId, s.activeFrameId);
+    }
+  }
+
+  if (s.activeFrameId == null) activateNext(tabId);
+  else broadcastState(tabId);
 }
 
 AR.runtime.onInstalled.addListener(async () => {
@@ -305,41 +352,14 @@ AR.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender.tab && sender.tab.id;
   const frameId = sender.frameId;
 
-  if (msg.type === 'EXIT') { broadcastRunning(false); return; }
-  if (msg.type === 'START') { broadcastRunning(true); return; }
+  if (msg.type === 'EXIT') { broadcastRunning(false).catch(() => {}); return; }
+  if (msg.type === 'START') { broadcastRunning(true).catch(() => {}); return; }
   if (msg.type === 'STATUS') { AR.runtime.sendMessage(msg).catch(() => {}); return; }
 
   if (tabId == null) return;
 
   if (msg.type === 'FRAME_READY') {
-    const s = getSession(tabId);
-    s.running = msg.running !== false;
-    s.loop = !!msg.loop;
-    let f = s.frames.find(x => x.frameId === frameId);
-    if (!f) { f = { frameId, pages: msg.pages, done: false, lastTs: Date.now() }; s.frames.push(f); }
-    else {
-      // 同一帧重新检测到任务点（例如用户关闭该 PDF 后重新打开）：必须复位 done，
-      // 否则旧记录仍是「已读完」，新页数永远得不到激活。
-      f.pages = msg.pages; f.done = false; f.lastTs = Date.now();
-    }
-    if (!s.running) { sendToFrame(tabId, frameId, { type: 'DEACTIVATE' }); return; }
-
-    // 当前活动帧若已被关闭/超时，立即让位给这个新就绪的帧。
-    // 这是「关闭一个 PDF 后打开另一个，识别不到页数」的直接修复点。
-    if (s.activeFrameId != null && s.activeFrameId !== frameId) {
-      const af = s.frames.find(x => x.frameId === s.activeFrameId);
-      if (frameStale(af)) {
-        if (af) af.done = true;
-        s.activeFrameId = null;
-      } else {
-        // 活动帧看似仍在阅读，但也可能刚被用户关闭：探活一次，
-        // 帧已销毁会立刻 reject，从而让位给这个新帧。
-        probeActive(tabId, s.activeFrameId);
-      }
-    }
-
-    if (s.activeFrameId == null) activateNext(tabId);
-    else broadcastState(tabId);
+    handleFrameReady(msg, tabId, frameId);
     return;
   }
 
@@ -406,7 +426,10 @@ setInterval(() => {
 AR.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status !== 'complete') return;
   if (!tab.url || !/^https?:/.test(tab.url)) return;
+  // 刚终止的抑制窗口：避免 EXIT 的 storage 写入尚未完成时被页面加载事件抢先恢复
+  if (Date.now() - lastStopAt < 2000) return;
   const cfg = await AR.storage.sync.get(null);
+  if (Date.now() - lastStopAt < 2000) return;
   if (cfg.running) {
     try { await AR.tabs.sendMessage(tabId, { type: 'TOGGLE', running: true }); }
     catch (_) { /* 帧尚未就绪，内容脚本初始化时会自行按配置注册 */ }

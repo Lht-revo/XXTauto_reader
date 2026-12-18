@@ -17,11 +17,11 @@
  *   停留时间 = 基准 interval + 函数生成的随机偏移(1000~5000ms)，每次翻页重新抽取。
  *   页面检测同时支持：图片序列型 PDF（预渲染 PNG）与文本型 PDF（PDF.js canvas/textLayer）。
  *
- * 后台保活（v2.6.3）：阅读期间循环播放一段 20Hz 极低频音频（人耳与笔记本扬声器基本无感），
- *   使浏览器判定标签页「正在播放音频」，从而豁免后台标签页的定时器限流（60s/页）。
- *   并申请 Screen Wake Lock 阻止显示器息屏——息屏会让 document.hidden=true，
- *   学习通埋点脚本据此停发 s=2，导致该时段不计入阅读时长。
- *   仅在阅读运行时开启，终止/暂停时关闭；不被支持或被拒时静默降级，不影响主流程。
+ * 防息屏（v2.6.4）：阅读期间申请 Screen Wake Lock 阻止显示器息屏——息屏会让
+ *   document.hidden=true，学习通埋点脚本 addPoint.js 的 `if(document.hidden) return;`
+ *   随即停发 s=2，该时段不计入阅读时长。仅在阅读运行时开启，终止时释放；
+ *   不被支持或被拒时静默降级，不影响主流程。（v2.6.4 已移除音频保活：后台标签页
+ *   本就 document.hidden=true 不计时，音频保活对时长无意义。）
  */
 (() => {
   'use strict';
@@ -129,56 +129,19 @@
       index: 0, total: 0, round: 1,
       frameCount: 0, activeNo: 0,
       loop: true, finished: false, running: true,
+      stopped: false, // 本地终止锁：点终止后忽略迟到的“运行中” STATE，防止面板被弹回
       startTs: null, panel: null
     };
     function elapsedMs() { return ui.startTs != null ? Date.now() - ui.startTs : 0; }
     function beginTiming() { if (ui.startTs == null) ui.startTs = Date.now(); }
     function endTiming() { ui.startTs = null; }
 
-    // ---- 后台保活：循环播放 20Hz 极低频音频，使标签页被判定为「正在播放音频」----
-    // Chrome/Edge 对后台标签页的 setTimeout 限流（隐藏数分钟后降为 ~60s/次）不适用于
-    // 正在播放音频的标签页；借此可让切标签/最小化后仍按正常节奏翻页。
-    // 音频是人耳与笔记本扬声器基本无感的低频正弦波，音量极低；只在阅读运行时开启。
-    const keepAlive = { audio: null, active: false };
-    function buildKeepAliveAudio() {
-      if (keepAlive.audio) return keepAlive.audio;
-      try {
-        const a = new Audio(AR.runtime.getURL('keepalive.wav'));
-        a.loop = true;
-        a.volume = 0.06; // 极低音量，几乎听不到
-        a.preload = 'auto';
-        a.setAttribute('aria-hidden', 'true');
-        a.style.display = 'none';
-        (document.body || document.documentElement).appendChild(a); // 插入 DOM，确保媒体会话被浏览器识别
-        keepAlive.audio = a;
-      } catch (e) { log('保活音频创建失败：', e); }
-      return keepAlive.audio;
-    }
-    function startKeepAlive() {
-      if (keepAlive.active) return; // 幂等：STATE 消息频繁到达，避免重复 play
-      keepAlive.active = true;
-      const a = buildKeepAliveAudio();
-      if (a) {
-        try {
-          const p = a.play();
-          if (p && typeof p.catch === 'function') p.catch(() => { log('保活音频被自动播放策略拦截，静默降级'); });
-        } catch (e) { log('保活音频播放失败：', e); }
-      }
-      acquireScreenLock();
-    }
-    function stopKeepAlive() {
-      if (!keepAlive.active && !(keepAlive.audio && !keepAlive.audio.paused)) return;
-      keepAlive.active = false;
-      const a = keepAlive.audio;
-      if (!a) return;
-      try { a.pause(); a.currentTime = 0; } catch (_) {}
-      releaseScreenLock();
-    }
-
     // ---- 屏幕常亮锁（Screen Wake Lock）----
-    // 音频保活只能绕过定时器限流，阻止不了显示器息屏。息屏会让 document.hidden=true，
-    // 学习通埋点脚本 addPoint.js 的 `if(document.hidden) return;` 随即停发 s=2，
-    // 该时段翻页不计入阅读时长。Wake Lock 由浏览器向系统申请常亮，CPU 开销近乎为零。
+    // 只有页面可见（前台标签）时学习通埋点才会计时：息屏/切标签都会让 document.hidden=true，
+    // addPoint.js 的 `if(document.hidden) return;` 随即停发 s=2。Wake Lock 由浏览器向系统
+    // 申请屏幕常亮，阻止息屏；切后台时浏览器会自动释放，回到前台由 visibilitychange 重申请。
+    // CPU 开销近乎为零，不支持或被拒时静默降级，不影响翻页。
+    const keepAlive = { active: false };
     let wakeLockSentinel = null;
     let wakeLockWanted = false;
     async function acquireScreenLock() {
@@ -202,15 +165,20 @@
       wakeLockSentinel = null;
       if (s) { try { s.release().catch(() => {}); } catch (_) {} }
     }
+    function startKeepAlive() {
+      if (keepAlive.active) return; // 幂等：STATE 消息频繁到达，避免重复申请
+      keepAlive.active = true;
+      acquireScreenLock();
+    }
+    function stopKeepAlive() {
+      if (!keepAlive.active) return;
+      keepAlive.active = false;
+      releaseScreenLock();
+    }
 
-    // 切回前台时若仍在阅读，补一次播放（部分浏览器前台恢复会暂停媒体）并重新申请常亮锁
+    // 切回前台时若仍在阅读，重新申请常亮锁
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && keepAlive.active) {
-        if (keepAlive.audio && keepAlive.audio.paused) {
-          try { keepAlive.audio.play().catch(() => {}); } catch (_) {}
-        }
-        acquireScreenLock();
-      }
+      if (!document.hidden && keepAlive.active) acquireScreenLock();
     });
 
     function makeDraggable(el, handle) {
@@ -266,6 +234,11 @@
       });
       el.querySelector('.ar-exit').addEventListener('click', (e) => {
         e.stopPropagation();
+        // 本地先进入已终止状态（不依赖后台消息一定送达），避免被迟到的 STATE 弹回
+        ui.stopped = true;
+        ui.running = false;
+        ui.frameCount = 0;
+        cfg.running = false;
         AR.runtime.sendMessage({ type: 'EXIT' }).catch(() => {});
         endTiming();
         stopKeepAlive();
@@ -307,18 +280,34 @@
     AR.runtime.onMessage.addListener((msg) => {
       if (!msg) return;
       if (msg.type === 'STATE') {
+        const serverRunning = msg.running !== false;
+        if (!serverRunning) ui.stopped = false; // 后台已确认停止，解除本地终止锁
+        if (ui.stopped && serverRunning) return; // 本地已终止：忽略迟到的“运行中”状态，防止面板弹回
         ui.index = msg.index; ui.total = msg.total; ui.round = msg.round;
         ui.frameCount = msg.frameCount; ui.activeNo = msg.activeFrameNo;
         ui.loop = !!msg.loop;
-        ui.finished = !!msg.finished; ui.running = msg.running !== false;
+        ui.finished = !!msg.finished; ui.running = serverRunning;
         if (ui.running && ui.frameCount > 0) { ensurePanel(); startKeepAlive(); }
         else { if (ui.panel) ui.panel.hidden = true; stopKeepAlive(); }
         updatePanel();
         return;
       }
       if (msg.type === 'TOGGLE') {
-        if (msg.running) { ui.running = true; beginTiming(); startKeepAlive(); }
-        else { ui.running = false; endTiming(); stopKeepAlive(); if (ui.panel) ui.panel.hidden = true; }
+        if (msg.running) {
+          ui.stopped = false;
+          ui.running = true;
+          cfg.running = true;
+          beginTiming();
+          startKeepAlive();
+        } else {
+          ui.stopped = true;
+          ui.running = false;
+          ui.frameCount = 0;
+          cfg.running = false;
+          endTiming();
+          stopKeepAlive();
+          if (ui.panel) ui.panel.hidden = true;
+        }
       }
     });
 
@@ -335,8 +324,12 @@
   // ============================================================
   const worker = {
     detected: false, pages: [], index: 0, idle: 0,
-    timer: null, active: false, lastNode: null
+    timer: null, detectWait: null, active: false, lastNode: null
   };
+
+  function clearDetectWait() {
+    if (worker.detectWait) { clearInterval(worker.detectWait); worker.detectWait = null; }
+  }
 
   // 帧被卸载（PDF 关闭 / 页面切换 / iframe 销毁）时尽力通知后台。
   // 发送可能不保证送达，后台另有看门狗兜底。
@@ -407,6 +400,7 @@
   }
 
   function detectAndRegister() {
+    if (!cfg.running) return false; // 已终止：不再注册/上报 FRAME_READY
     if (worker.detected) return true;
     const pages = collectPages();
     if (!pages.length) return false;
@@ -569,12 +563,17 @@
     if (msg.type === 'TOGGLE') {
       if (msg.running) {
         refreshCfg().then(() => {
+          clearDetectWait();
           worker.detected = false;
           worker.index = 0; worker.idle = 0;
           detectAndRegister();
         });
       } else {
+        // 终止：同步本地 cfg、清掉检测重试循环，避免之后仍发出 FRAME_READY 把会话复活
+        cfg.running = false;
         worker.active = false;
+        worker.detected = false;
+        clearDetectWait();
         stopTicker();
       }
       return;
@@ -586,11 +585,13 @@
 
   refreshCfg().then(() => {
     if (!cfg.running) return;
+    clearDetectWait();
     let tries = 0;
-    const wait = setInterval(() => {
+    worker.detectWait = setInterval(() => {
       tries += 1;
-      if (detectAndRegister()) { clearInterval(wait); return; }
-      if (tries > 40) clearInterval(wait); // 静默退出：顶层帧与非 PDF 帧不误报
+      if (!cfg.running) { clearDetectWait(); return; }
+      if (detectAndRegister()) { clearDetectWait(); return; }
+      if (tries > 40) clearDetectWait(); // 静默退出：顶层帧与非 PDF 帧不误报
     }, 1500);
   });
 })();

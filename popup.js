@@ -37,7 +37,9 @@ function setStatus(text, level = 'info') {
 }
 
 $('toggle').addEventListener('click', async () => {
-  const running = !(await AR.storage.sync.get('running')).running;
+  // 与 load() 同源：合并 DEFAULTS 后再取反，避免 storage 缺 running 键时把“终止”点成 START
+  const cfg = { ...DEFAULTS, ...(await AR.storage.sync.get(null)) };
+  const running = !cfg.running;
   AR.runtime.sendMessage({ type: running ? 'START' : 'EXIT' }).catch(() => {});
   setRunningUI(running);
   setStatus(running ? '已启动，检测中…' : '已终止插件运行', running ? 'ok' : 'warn');
