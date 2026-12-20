@@ -3,7 +3,7 @@
 // 同一时刻只激活一个 iframe 逐页阅读，读完自动切换到章节里的下一个 PDF；
 // 整章读完后自动回到第 1 个重新开始（轮次 +1）；
 // 与 popup.js / content.js 的 DEFAULTS 保持一致；随机偏移由内容脚本函数生成。
-const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: true };
+const DEFAULTS = { running: true, interval: 2000, turnMode: 'auto', loop: true };
 
 // 跨浏览器 API 兼容层：Chromium 系用 chrome.*；Firefox 用 browser.*（原生 Promise）
 const AR = (typeof browser !== 'undefined' && browser && browser.runtime &&
@@ -390,11 +390,22 @@ AR.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'FRAME_DONE') {
     const s = sessions.get(tabId);
-    if (!s || frameId !== s.activeFrameId) return;
+    if (!s) return;
     const f = s.frames.find(x => x.frameId === frameId);
-    if (f) f.done = true;
+    if (f) { f.done = true; f.lastTs = 0; }
     sendToFrame(tabId, frameId, { type: 'DEACTIVATE' });
-    activateNext(tabId);
+    // 关键修复：即使该帧不是当前 activeFrameId 也不能直接丢弃。
+    // 之前 `frameId !== s.activeFrameId` 直接 return，导致「读到末尾的帧发了 DONE 但
+    // activeFrameId 已被改走」时，DONE 被吞、队列不推进 → 长时间无心跳空档。
+    if (frameId === s.activeFrameId) {
+      s.activeFrameId = null;
+      activateNext(tabId);
+    } else {
+      // 非活动帧完成：若活动帧已僵死/不存在，也触发切换，避免队列卡住
+      const af = s.frames.find(x => x.frameId === s.activeFrameId);
+      if (frameStale(af)) { s.activeFrameId = null; activateNext(tabId); }
+      else broadcastState(tabId);
+    }
     return;
   }
 
@@ -410,10 +421,18 @@ AR.tabs.onRemoved.addListener((tabId) => sessions.delete(tabId));
 setInterval(() => {
   const now = Date.now();
   sessions.forEach((s, tabId) => {
-    if (!s.running || s.activeFrameId == null) return;
+    if (!s.running) return;
     const f = s.frames.find(x => x.frameId === s.activeFrameId);
+    // 无活动帧但有就绪帧：直接激活一个，避免队列整体僵死
+    if (s.activeFrameId == null) {
+      if (s.frames.length) activateNext(tabId);
+      return;
+    }
     if (!f) { s.activeFrameId = null; activateNext(tabId); return; }
-    if (f.lastTs === s.activeSince && now - s.activeSince > STALE_MS * 2) {
+    // 两种僵死都处理：①从未上报过进度 ②曾上报但长时间不再更新（读末尾卡住的典型）
+    const neverReported = f.lastTs === s.activeSince;
+    const idleTooLong = now - f.lastTs > STALE_MS * 3;
+    if ((neverReported && now - s.activeSince > STALE_MS * 2) || idleTooLong) {
       f.done = true;
       f.lastTs = 0;
       s.activeFrameId = null;

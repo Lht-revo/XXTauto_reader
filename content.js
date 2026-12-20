@@ -14,7 +14,7 @@
  *                 模拟人手滚轮滚动，触发阅读器自身的 scroll/可见页计算。
  *   - click 模式：点击阅读器的「下一页」按钮，模拟人手点击。
  *   - auto  模式：优先 click，找不到按钮时回退 wheel。
- *   停留时间 = 基准 interval + 函数生成的随机偏移(1000~5000ms)，每次翻页重新抽取。
+ *   停留时间 = 基准 interval(2000ms) + 函数生成的随机偏移(1000~3000ms)，每次翻页重新抽取。
  *   页面检测同时支持：图片序列型 PDF（预渲染 PNG）与文本型 PDF（PDF.js canvas/textLayer）。
  *
  * 防息屏（v2.6.4）：阅读期间申请 Screen Wake Lock 阻止显示器息屏——息屏会让
@@ -33,7 +33,7 @@
     typeof browser.runtime.getURL === 'function') ? browser : chrome;
 
  
-  const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: true };
+  const DEFAULTS = { running: true, interval: 2000, turnMode: 'auto', loop: true };
   let cfg = { ...DEFAULTS };
 
   // 文本型 PDF（PDF.js 渲染）页容器：canvas + textLayer 结构
@@ -71,7 +71,7 @@
     'a[title*="下一页"]', 'button[title*="下一页"]',
     '[class*="nextPage"]', '[class*="pageNext"]', '[aria-label*="下一页"]'
   ];
-  const HIDE_TIP = '已切换标签或最小化：本插件已启用音频保活以尽量维持速度，若仍变慢请保持窗口在前台。';
+  const HIDE_TIP = '已切换标签或最小化：学习通埋点此时不计时长，请保持窗口在前台。';
 
   function log(...a) { console.log('[AutoReader]', ...a); }
   function status(text, level = 'info') {
@@ -79,13 +79,19 @@
     log(text);
   }
   async function refreshCfg() {
-    cfg = { ...DEFAULTS, ...(await AR.storage.sync.get(null)) };
+    const stored = await AR.storage.sync.get(null);
+    cfg = { ...DEFAULTS, ...stored };
+    // v2.6.5 迁移：旧版默认基准 1500ms 升为 2000ms；用户若没手动改过（仍是旧默认）就更新
+    if (Number(cfg.interval) === 1500) {
+      cfg.interval = DEFAULTS.interval;
+      AR.storage.sync.set({ interval: DEFAULTS.interval }).catch(() => {});
+    }
   }
   function isTop() { return window === window.top; }
 
-  // 随机偏移量：由函数生成 [1000, 5000] 毫秒的整数，每页调用一次
+  // 随机偏移量：由函数生成 [1000, 3000] 毫秒的整数，每页调用一次
   function randomOffset() {
-    return 1000 + Math.floor(Math.random() * 4001); // 1000..5000
+    return 1000 + Math.floor(Math.random() * 2001); // 1000..3000
   }
   // 每页停留时间 = 基准值 + 函数生成的随机偏移，clamp 到 >= 200ms
   function perPage() {
@@ -277,6 +283,31 @@
     }
     setInterval(updatePanel, 1000);
 
+    // 统一的运行态切换：message 与 storage.onChanged 共用，确保终止消息不送达时也能停
+    function applyRunning(running) {
+      if (running) {
+        ui.stopped = false;
+        ui.running = true;
+        cfg.running = true;
+        beginTiming();
+        startKeepAlive();
+      } else {
+        ui.stopped = true;
+        ui.running = false;
+        ui.frameCount = 0;
+        cfg.running = false;
+        endTiming();
+        stopKeepAlive();
+        if (ui.panel) ui.panel.hidden = true;
+      }
+    }
+    // 兜底：直接监听 storage.running，绕过 tabs.sendMessage 只到顶层帧的限制
+    AR.storage.onChanged.addListener((changes, area) => {
+      if (area === 'sync' && changes.running && typeof changes.running.newValue === 'boolean') {
+        applyRunning(changes.running.newValue);
+      }
+    });
+
     AR.runtime.onMessage.addListener((msg) => {
       if (!msg) return;
       if (msg.type === 'STATE') {
@@ -292,23 +323,7 @@
         updatePanel();
         return;
       }
-      if (msg.type === 'TOGGLE') {
-        if (msg.running) {
-          ui.stopped = false;
-          ui.running = true;
-          cfg.running = true;
-          beginTiming();
-          startKeepAlive();
-        } else {
-          ui.stopped = true;
-          ui.running = false;
-          ui.frameCount = 0;
-          cfg.running = false;
-          endTiming();
-          stopKeepAlive();
-          if (ui.panel) ui.panel.hidden = true;
-        }
-      }
+      if (msg.type === 'TOGGLE') applyRunning(msg.running !== false);
     });
 
     refreshCfg().then(() => {
@@ -560,26 +575,33 @@
       stopTicker();
       return;
     }
-    if (msg.type === 'TOGGLE') {
-      if (msg.running) {
-        refreshCfg().then(() => {
-          clearDetectWait();
-          worker.detected = false;
-          worker.index = 0; worker.idle = 0;
-          detectAndRegister();
-        });
-      } else {
-        // 终止：同步本地 cfg、清掉检测重试循环，避免之后仍发出 FRAME_READY 把会话复活
-        cfg.running = false;
-        worker.active = false;
-        worker.detected = false;
-        clearDetectWait();
-        stopTicker();
-      }
-      return;
-    }
+    if (msg.type === 'TOGGLE') applyWorkerRunning(msg.running !== false);
     if (msg.type === 'CONFIG') {
       refreshCfg().then(() => { if (worker.active) startTicker(); });
+    }
+  });
+
+  // worker 统一的运行态切换：tabs.sendMessage 默认只到顶层帧，iframe 里的 worker
+  // 必须靠 storage.onChanged 兜底才能可靠收到终止，否则出现“终止后仍翻页、切章节才停”。
+  function applyWorkerRunning(running) {
+    if (running) {
+      refreshCfg().then(() => {
+        clearDetectWait();
+        worker.detected = false;
+        worker.index = 0; worker.idle = 0;
+        detectAndRegister();
+      });
+    } else {
+      cfg.running = false;
+      worker.active = false;
+      worker.detected = false;
+      clearDetectWait();
+      stopTicker();
+    }
+  }
+  AR.storage.onChanged.addListener((changes, area) => {
+    if (area === 'sync' && changes.running && typeof changes.running.newValue === 'boolean') {
+      applyWorkerRunning(changes.running.newValue);
     }
   });
 
