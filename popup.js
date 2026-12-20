@@ -7,12 +7,14 @@ const AR = (typeof browser !== 'undefined' && browser && browser.runtime &&
 // 与 content.js / background.js 的 DEFAULTS 保持一致
 // 随机偏移由 content.js 的 randomOffset() 函数生成，不在面板配置；
 // loop 固定开启（只提示、不设开关），并强制写回以覆盖旧版本的 false 配置
-const DEFAULTS = { running: true, interval: 1500, turnMode: 'auto', loop: true };
+const DEFAULTS = { running: true, interval: 2000, turnMode: 'auto', loop: true };
 
 async function load() {
   const cfg = { ...DEFAULTS, ...(await AR.storage.sync.get(null)) };
   // 旧版本可能保存过 loop=false，这里统一纠正为开启
   if (!cfg.loop) { cfg.loop = true; await save({ loop: true }); }
+  // v2.6.5 迁移：旧默认基准 1500ms → 2000ms
+  if (Number(cfg.interval) === 1500) { cfg.interval = DEFAULTS.interval; await save({ interval: DEFAULTS.interval }); }
   $('interval').value = cfg.interval;
   setRunningUI(cfg.running);
 }
