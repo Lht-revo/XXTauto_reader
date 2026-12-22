@@ -1,12 +1,4 @@
-/*
- * page.js — 注入到主世界（MAIN world），所有帧均注入
- *
- * 两项职责：
- *   1) 只读观察页面自身的 fetch / XMLHttpRequest，把「上报类」请求转发给内容脚本，
- *      便于确认学习通用哪个接口/参数判定阅读完成。不修改、不重放任何请求。
- *   2) 接收内容脚本(隔离世界)的 AR_TURN 指令，在主世界派发真实的 wheel 事件。
- *      只有主世界派发的事件才能被页面阅读器自身绑定的 wheel 监听器捕获。
- */
+// page.js — 主世界脚本：观察上报请求、派发仿真滚轮事件
 (() => {
   'use strict';
   if (window.__arPageLoaded) return;
@@ -38,7 +30,6 @@
     X.prototype.send = function (b) { emit('xhr', this.__arU || '', this.__arM || 'GET', b); return os.apply(this, arguments); };
   }
 
-  // ---- 仿真滚轮：在主世界派发 wheel 事件，供阅读器自身监听器捕获 ----
   function dispatchWheel(target, deltaY) {
     try {
       const ev = new WheelEvent('wheel', {
@@ -52,7 +43,7 @@
       });
       (target || window).dispatchEvent(ev);
     } catch (_) {
-      // 极老浏览器无 WheelEvent 构造器时，用 createEvent 兜底
+
       try {
         const ev = document.createEvent('MouseEvents');
         ev.initEvent('wheel', true, true);

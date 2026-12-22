@@ -1,42 +1,15 @@
-/*
- * content.js — PDF 自动阅读（隔离世界，运行于所有帧）
- *
- * 架构（集中调度，解决「一个章节多个 PDF 同时运行」）：
- *   顶层帧 frameId=0  = 唯一 UI 宿主 + 全局计时器；不检测、不翻页。
- *   PDF iframe 帧      = 执行器；检测 PDF、逐页仿真翻页、上报进度与完成。
- *   background        = 按 frameId 维护 PDF 队列，同一时刻只 ACTIVATE 一个帧，
- *                       收到 FRAME_DONE 后自动切换到下一个。
- *
- * 计时：顶层帧 startTs 只在「启动/终止」时变更；循环重头、切换 PDF 都不清零。
- *
- * 仿真翻页（v2.4.0）：
- *   - wheel 模式：主世界脚本(page.js)派发真实 wheel 事件 + scrollIntoView(smooth)，
- *                 模拟人手滚轮滚动，触发阅读器自身的 scroll/可见页计算。
- *   - click 模式：点击阅读器的「下一页」按钮，模拟人手点击。
- *   - auto  模式：优先 click，找不到按钮时回退 wheel。
- *   停留时间 = 基准 interval(2000ms) + 函数生成的随机偏移(1000~3000ms)，每次翻页重新抽取。
- *   页面检测同时支持：图片序列型 PDF（预渲染 PNG）与文本型 PDF（PDF.js canvas/textLayer）。
- *
- * 防息屏（v2.6.4）：阅读期间申请 Screen Wake Lock 阻止显示器息屏——息屏会让
- *   document.hidden=true，学习通埋点脚本 addPoint.js 的 `if(document.hidden) return;`
- *   随即停发 s=2，该时段不计入阅读时长。仅在阅读运行时开启，终止时释放；
- *   不被支持或被拒时静默降级，不影响主流程。（v2.6.4 已移除音频保活：后台标签页
- *   本就 document.hidden=true 不计时，音频保活对时长无意义。）
- */
+// content.js — 运行于所有帧：顶层帧负责面板与计时，PDF iframe 负责检测与仿真翻页
 (() => {
   'use strict';
   if (window.__arLoaded) return;
   window.__arLoaded = true;
 
-  // 跨浏览器 API 兼容层：Chromium 系用 AR.*；Firefox 用 browser.*（原生 Promise）
   const AR = (typeof browser !== 'undefined' && browser && browser.runtime &&
     typeof browser.runtime.getURL === 'function') ? browser : chrome;
 
- 
   const DEFAULTS = { running: true, interval: 2000, turnMode: 'auto', loop: true };
   let cfg = { ...DEFAULTS };
 
-  // 文本型 PDF（PDF.js 渲染）页容器：canvas + textLayer 结构
   const PDF_PAGE_SELECTORS = [
     '.pdfViewer .page',
     '.pdfViewer .pdfPage',
@@ -49,7 +22,7 @@
     '.page[data-page-number]',
     'li[id^="page"]'
   ];
-  // 图片序列型 PDF（学习通常把 PDF 预渲染为 PNG 序列）
+
   const IMAGE_PAGE_SELECTORS = [
     'li[id^="anchor"]',
     '.fileBox > ul > li',
@@ -57,15 +30,15 @@
     '#pdfContent li',
     'img[src*="clksdk.com"]'
   ];
-  // 阅读器容器特征：命中任一即认为是文档阅读器而非目录大纲
+
   const READER_HINTS = [
     '#pdfContainer', '.pdfBox', '.pdfViewer', '#pdfContent',
     '#pdfViewport', '#imgBox', '.fileBox', '#docContainer',
     '.textLayer', '#viewer', '.pdfViewer'
   ];
-  // 文本型 PDF 的页内文本层（用于 readable 判定，不作为独立页）
+
   const TEXT_LAYER_SELECTOR = '.textLayer';
-  // 「下一页」按钮候选（click / auto 模式使用）
+
   const NEXT_SELECTORS = [
     '#next', '.next', '.nextPage', '.page-next', '.pdf-next',
     'a[title*="下一页"]', 'button[title*="下一页"]',
@@ -81,7 +54,7 @@
   async function refreshCfg() {
     const stored = await AR.storage.sync.get(null);
     cfg = { ...DEFAULTS, ...stored };
-    // v2.6.5 迁移：旧版默认基准 1500ms 升为 2000ms；用户若没手动改过（仍是旧默认）就更新
+
     if (Number(cfg.interval) === 1500) {
       cfg.interval = DEFAULTS.interval;
       AR.storage.sync.set({ interval: DEFAULTS.interval }).catch(() => {});
@@ -89,11 +62,10 @@
   }
   function isTop() { return window === window.top; }
 
-  // 随机偏移量：由函数生成 [1000, 3000] 毫秒的整数，每页调用一次
   function randomOffset() {
-    return 1000 + Math.floor(Math.random() * 2001); // 1000..3000
+    return 1000 + Math.floor(Math.random() * 2001);
   }
-  // 每页停留时间 = 基准值 + 函数生成的随机偏移，clamp 到 >= 200ms
+
   function perPage() {
     const base = Math.max(200, Number(cfg.interval) || DEFAULTS.interval);
     const offset = randomOffset();
@@ -101,7 +73,7 @@
     log(`本页停留 ${ms}ms（基准 ${base} + 随机偏移 ${offset}）`);
     return ms;
   }
-  // 翻页方式固定为 auto（优先点击下一页，回退滚轮），不在面板暴露
+
   function turnMode() { return 'auto'; }
   function fmtClock(ms) {
     const s = Math.max(0, Math.floor(ms / 1000));
@@ -112,7 +84,6 @@
     return `${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
   }
 
-  // 所有帧都在主世界注入探针：既观察上报请求，也承载仿真滚轮事件的派发
   function injectProbe() {
     if (document.getElementById('__ar_probe')) return;
     const s = document.createElement('script');
@@ -127,26 +98,27 @@
   });
   injectProbe();
 
-  // ============================================================
-  // 顶层帧：唯一面板 + 全局计时（不检测、不翻页）
-  // ============================================================
   if (isTop()) {
     const ui = {
       index: 0, total: 0, round: 1,
       frameCount: 0, activeNo: 0,
       loop: true, finished: false, running: true,
-      stopped: false, // 本地终止锁：点终止后忽略迟到的“运行中” STATE，防止面板被弹回
-      startTs: null, panel: null
-    };
-    function elapsedMs() { return ui.startTs != null ? Date.now() - ui.startTs : 0; }
-    function beginTiming() { if (ui.startTs == null) ui.startTs = Date.now(); }
-    function endTiming() { ui.startTs = null; }
+      stopped: false,
 
-    // ---- 屏幕常亮锁（Screen Wake Lock）----
-    // 只有页面可见（前台标签）时学习通埋点才会计时：息屏/切标签都会让 document.hidden=true，
-    // addPoint.js 的 `if(document.hidden) return;` 随即停发 s=2。Wake Lock 由浏览器向系统
-    // 申请屏幕常亮，阻止息屏；切后台时浏览器会自动释放，回到前台由 visibilitychange 重申请。
-    // CPU 开销近乎为零，不支持或被拒时静默降级，不影响翻页。
+      accumMs: 0, segStart: null, panel: null
+    };
+    function elapsedMs() {
+      return ui.accumMs + (ui.segStart != null ? Date.now() - ui.segStart : 0);
+    }
+
+    function setReading(active) {
+      if (active && ui.segStart == null) ui.segStart = Date.now();
+      else if (!active && ui.segStart != null) {
+        ui.accumMs += Date.now() - ui.segStart;
+        ui.segStart = null;
+      }
+    }
+
     const keepAlive = { active: false };
     let wakeLockSentinel = null;
     let wakeLockWanted = false;
@@ -155,15 +127,15 @@
       if (wakeLockSentinel || !('wakeLock' in navigator)) return;
       try {
         const sentinel = await navigator.wakeLock.request('screen');
-        // 申请期间可能已被停止，若已不需要则立即释放
+
         if (!wakeLockWanted) { try { sentinel.release(); } catch (_) {} return; }
         wakeLockSentinel = sentinel;
         sentinel.addEventListener('release', () => {
-          // 系统可能因切后台/低电量释放；仍需要且可见时自动重申请
+
           if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
           if (wakeLockWanted && !document.hidden) acquireScreenLock();
         });
-      } catch (_) { /* 不支持或被拒：静默降级，不影响翻页 */ }
+      } catch (_) {  }
     }
     function releaseScreenLock() {
       wakeLockWanted = false;
@@ -172,7 +144,7 @@
       if (s) { try { s.release().catch(() => {}); } catch (_) {} }
     }
     function startKeepAlive() {
-      if (keepAlive.active) return; // 幂等：STATE 消息频繁到达，避免重复申请
+      if (keepAlive.active) return;
       keepAlive.active = true;
       acquireScreenLock();
     }
@@ -182,7 +154,6 @@
       releaseScreenLock();
     }
 
-    // 切回前台时若仍在阅读，重新申请常亮锁
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && keepAlive.active) acquireScreenLock();
     });
@@ -240,13 +211,13 @@
       });
       el.querySelector('.ar-exit').addEventListener('click', (e) => {
         e.stopPropagation();
-        // 本地先进入已终止状态（不依赖后台消息一定送达），避免被迟到的 STATE 弹回
+
         ui.stopped = true;
         ui.running = false;
         ui.frameCount = 0;
         cfg.running = false;
         AR.runtime.sendMessage({ type: 'EXIT' }).catch(() => {});
-        endTiming();
+        setReading(false);
         stopKeepAlive();
         el.hidden = true;
         status('已终止自动阅读', 'warn');
@@ -283,25 +254,22 @@
     }
     setInterval(updatePanel, 1000);
 
-    // 统一的运行态切换：message 与 storage.onChanged 共用，确保终止消息不送达时也能停
     function applyRunning(running) {
       if (running) {
         ui.stopped = false;
         ui.running = true;
         cfg.running = true;
-        beginTiming();
-        startKeepAlive();
       } else {
         ui.stopped = true;
         ui.running = false;
         ui.frameCount = 0;
         cfg.running = false;
-        endTiming();
+        setReading(false);
         stopKeepAlive();
         if (ui.panel) ui.panel.hidden = true;
       }
     }
-    // 兜底：直接监听 storage.running，绕过 tabs.sendMessage 只到顶层帧的限制
+
     AR.storage.onChanged.addListener((changes, area) => {
       if (area === 'sync' && changes.running && typeof changes.running.newValue === 'boolean') {
         applyRunning(changes.running.newValue);
@@ -312,14 +280,23 @@
       if (!msg) return;
       if (msg.type === 'STATE') {
         const serverRunning = msg.running !== false;
-        if (!serverRunning) ui.stopped = false; // 后台已确认停止，解除本地终止锁
-        if (ui.stopped && serverRunning) return; // 本地已终止：忽略迟到的“运行中”状态，防止面板弹回
+        if (!serverRunning) ui.stopped = false;
+        if (ui.stopped && serverRunning) return;
         ui.index = msg.index; ui.total = msg.total; ui.round = msg.round;
         ui.frameCount = msg.frameCount; ui.activeNo = msg.activeFrameNo;
         ui.loop = !!msg.loop;
         ui.finished = !!msg.finished; ui.running = serverRunning;
-        if (ui.running && ui.frameCount > 0) { ensurePanel(); startKeepAlive(); }
-        else { if (ui.panel) ui.panel.hidden = true; stopKeepAlive(); }
+
+        const reading = serverRunning && ui.frameCount > 0 && ui.activeNo > 0 && !ui.finished;
+        if (serverRunning && ui.frameCount > 0) {
+          ensurePanel();
+          setReading(reading);
+          if (reading) startKeepAlive(); else stopKeepAlive();
+        } else {
+          setReading(false);
+          stopKeepAlive();
+          if (ui.panel) ui.panel.hidden = true;
+        }
         updatePanel();
         return;
       }
@@ -328,15 +305,12 @@
 
     refreshCfg().then(() => {
       ui.loop = !!cfg.loop;
-      if (cfg.running) { beginTiming(); startKeepAlive(); }
+
       AR.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => {});
     });
-    return; // 顶层帧到此为止
+    return;
   }
 
-  // ============================================================
-  // PDF iframe 帧：执行器（检测 + 仿真翻页 + 上报），无 UI、无计时
-  // ============================================================
   const worker = {
     detected: false, pages: [], index: 0, idle: 0,
     timer: null, detectWait: null, active: false, lastNode: null
@@ -346,8 +320,6 @@
     if (worker.detectWait) { clearInterval(worker.detectWait); worker.detectWait = null; }
   }
 
-  // 帧被卸载（PDF 关闭 / 页面切换 / iframe 销毁）时尽力通知后台。
-  // 发送可能不保证送达，后台另有看门狗兜底。
   window.addEventListener('pagehide', () => {
     if (worker.detected) {
       try { AR.runtime.sendMessage({ type: 'FRAME_GONE' }).catch(() => {}); } catch (_) {}
@@ -363,10 +335,10 @@
     if (!node) return false;
     if (node.tagName === 'CANVAS') return node.width > 0 && node.height > 0;
     if (node.tagName === 'IMG') return true;
-    // 文本型 PDF：页容器内是渲染 canvas 和/或文字选择层 textLayer
+
     if (node.querySelector('canvas, img')) return true;
     try { if (node.querySelector(TEXT_LAYER_SELECTOR)) return true; } catch (_) {}
-    // PDF.js 的 .page 带 data-page-number，即使文字层尚未渲染也算一页
+
     if (node.hasAttribute && (node.hasAttribute('data-page-number') || node.hasAttribute('data-page'))) return true;
     return false;
   }
@@ -374,13 +346,12 @@
     const found = [];
     const seen = new Set();
     let root = document;
-    // 只选真正的文档容器作为搜索根；.textLayer 仅用于特征识别，不能当 root
+
     for (const sel of READER_HINTS) {
       if (sel === TEXT_LAYER_SELECTOR) continue;
       try { const r = document.querySelector(sel); if (r) { root = r; break; } } catch (_) {}
     }
 
-    // 1) PDF 页容器（.page / data-page / canvas 容器）
     for (const sel of PDF_PAGE_SELECTORS) {
       let nodes;
       try { nodes = [...root.querySelectorAll(sel)]; } catch (_) { continue; }
@@ -392,7 +363,6 @@
     }
     if (found.length) return found;
 
-    // 2) 多个独立 canvas（PDF.js 常见：每页一个 canvas）
     let canvases;
     try { canvases = [...root.querySelectorAll('canvas')]; } catch (_) { canvases = []; }
     canvases = canvases.filter(c => c.width > 0 && c.height > 0);
@@ -401,7 +371,6 @@
       return found;
     }
 
-    // 3) 图片序列型 PDF（兼容旧 PPT(PNG) 结构）
     for (const sel of IMAGE_PAGE_SELECTORS) {
       let nodes;
       try { nodes = [...document.querySelectorAll(sel)]; } catch (_) { continue; }
@@ -415,7 +384,7 @@
   }
 
   function detectAndRegister() {
-    if (!cfg.running) return false; // 已终止：不再注册/上报 FRAME_READY
+    if (!cfg.running) return false;
     if (worker.detected) return true;
     const pages = collectPages();
     if (!pages.length) return false;
@@ -431,14 +400,26 @@
     return true;
   }
 
-  // 用 setTimeout 递归，才能做到「每页」重新抽取停留时长
+  function currentPageIndex() {
+    const pages = collectPages();
+    if (pages.length) worker.pages = pages;
+    for (let i = 0; i < worker.pages.length; i++) {
+      let r;
+      try { r = worker.pages[i].getBoundingClientRect(); } catch (_) { continue; }
+      if (r.height <= 0 || r.bottom <= 1) continue;
+      return r.top < -8 ? i + 1 : i;
+    }
+    return 0;
+  }
+
   function startTicker() {
     clearTimeout(worker.timer);
     if (!worker.active) return;
     const schedule = () => {
       if (!worker.active) return;
-      tick();
-      if (worker.active) worker.timer = setTimeout(schedule, perPage());
+      tick().then(() => {
+        if (worker.active) worker.timer = setTimeout(schedule, perPage());
+      });
     };
     worker.timer = setTimeout(schedule, perPage());
   }
@@ -447,10 +428,13 @@
     worker.timer = null;
   }
 
-  function tick() {
+  async function tick() {
     if (!worker.active) return;
-    // 该 PDF 的节点已从文档中移除（用户手动关闭了这个 PDF）→ 立即通知后台让位，
-    // 否则后台会一直等待这个已消失的帧，导致「再打开新 PDF 识别不到页数」。
+
+    let lease = false;
+    try { lease = await AR.runtime.sendMessage({ type: 'CHECK_ACTIVE' }); } catch (_) { lease = false; }
+    if (!lease || !worker.active) { worker.active = false; stopTicker(); return; }
+
     if (worker.lastNode && !worker.lastNode.isConnected) {
       worker.active = false;
       stopTicker();
@@ -464,12 +448,12 @@
     if (worker.index >= total) {
       worker.idle += 1;
       if (worker.idle >= 3) {
-        worker.active = false; // 阻止 setTimeout 继续排程
+        worker.active = false;
         stopTicker();
         AR.runtime.sendMessage({ type: 'FRAME_DONE' }).catch(() => {});
         status(`当前 PDF ${total} 页阅读完成`, 'ok');
       } else {
-        // 空闲期再滚动一下末页，模拟人停留翻阅，等待懒加载
+
         gentleWheel(worker.lastNode, 120);
       }
       return;
@@ -482,19 +466,18 @@
     AR.runtime.sendMessage({ type: 'PROGRESS', index: worker.index, total }).catch(() => {});
   }
 
-  // ---------- 仿真翻页 ----------
   function findNextButton() {
     for (const sel of NEXT_SELECTORS) {
       let nodes;
       try { nodes = [...document.querySelectorAll(sel)]; } catch (_) { continue; }
       for (const el of nodes) {
-        if (el.offsetParent === null) continue; // 不可见
+        if (el.offsetParent === null) continue;
         if (el.getAttribute('aria-disabled') === 'true') continue;
         if (/(disabled|prev|上一页)/i.test(el.className || '')) continue;
         return el;
       }
     }
-    // 退而求其次：按文本匹配「下一页」
+
     try {
       const candidates = [...document.querySelectorAll('a, button, span, div')]
         .filter(el => el.offsetParent !== null && /下一页|下页|next\s*page/i.test(el.textContent || ''));
@@ -510,7 +493,6 @@
     return true;
   }
 
-  // 通过主世界脚本派发真实 wheel 事件（可被阅读器自身的 wheel 监听器捕获）
   function wheelOn(node, deltaY, count = 5) {
     try {
       window.postMessage({
@@ -549,24 +531,24 @@
   }
   function wheelTurn(node) {
     log('翻页方式：滚轮 + 平滑滚动');
-    // 先派发若干次小步 wheel，模拟人手滚动一页
+
     wheelOn(node, 120, 6);
-    // 再用平滑滚动精确定位到目标页（触发阅读器 scroll / 可见页计算）
+
     smoothReveal(node);
   }
 
   AR.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg) return;
-    // 后台探活：显式应答，证明该帧仍存活（未被用户关闭）
+
     if (msg.type === 'PING') {
       try { sendResponse({ ok: true }); } catch (_) {}
       return;
     }
     if (msg.type === 'ACTIVATE') {
       worker.active = true;
-      worker.index = 0;
       worker.idle = 0;
       worker.lastNode = null;
+      worker.index = msg.restart ? 0 : currentPageIndex();
       startTicker();
       return;
     }
@@ -581,8 +563,6 @@
     }
   });
 
-  // worker 统一的运行态切换：tabs.sendMessage 默认只到顶层帧，iframe 里的 worker
-  // 必须靠 storage.onChanged 兜底才能可靠收到终止，否则出现“终止后仍翻页、切章节才停”。
   function applyWorkerRunning(running) {
     if (running) {
       refreshCfg().then(() => {
@@ -613,7 +593,7 @@
       tries += 1;
       if (!cfg.running) { clearDetectWait(); return; }
       if (detectAndRegister()) { clearDetectWait(); return; }
-      if (tries > 40) clearDetectWait(); // 静默退出：顶层帧与非 PDF 帧不误报
+      if (tries > 40) clearDetectWait();
     }, 1500);
   });
 })();

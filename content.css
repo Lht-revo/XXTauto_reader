@@ -1,4 +1,3 @@
-/* 阅读窗口内极简可拖动面板：常驻信息 + 终止按钮 + 后台限流提示 */
 .ar-panel {
   position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
   width: 250px; padding: 0; overflow: hidden;

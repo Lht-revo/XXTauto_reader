@@ -1,19 +1,16 @@
+// popup.js — 工具栏设置面板
 const $ = (id) => document.getElementById(id);
 
-// 跨浏览器 API 兼容层：Chromium 系用 chrome.*；Firefox 用 browser.*（原生 Promise）
 const AR = (typeof browser !== 'undefined' && browser && browser.runtime &&
   typeof browser.runtime.getURL === 'function') ? browser : chrome;
 
-// 与 content.js / background.js 的 DEFAULTS 保持一致
-// 随机偏移由 content.js 的 randomOffset() 函数生成，不在面板配置；
-// loop 固定开启（只提示、不设开关），并强制写回以覆盖旧版本的 false 配置
 const DEFAULTS = { running: true, interval: 2000, turnMode: 'auto', loop: true };
 
 async function load() {
   const cfg = { ...DEFAULTS, ...(await AR.storage.sync.get(null)) };
-  // 旧版本可能保存过 loop=false，这里统一纠正为开启
+
   if (!cfg.loop) { cfg.loop = true; await save({ loop: true }); }
-  // v2.6.5 迁移：旧默认基准 1500ms → 2000ms
+
   if (Number(cfg.interval) === 1500) { cfg.interval = DEFAULTS.interval; await save({ interval: DEFAULTS.interval }); }
   $('interval').value = cfg.interval;
   setRunningUI(cfg.running);
@@ -39,7 +36,7 @@ function setStatus(text, level = 'info') {
 }
 
 $('toggle').addEventListener('click', async () => {
-  // 与 load() 同源：合并 DEFAULTS 后再取反，避免 storage 缺 running 键时把“终止”点成 START
+
   const cfg = { ...DEFAULTS, ...(await AR.storage.sync.get(null)) };
   const running = !cfg.running;
   AR.runtime.sendMessage({ type: running ? 'START' : 'EXIT' }).catch(() => {});
@@ -69,10 +66,6 @@ AR.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'AR_UPDATE_STATE') renderUpdate(msg.state);
 });
 
-/* ==================== 版本更新提示 ====================
- * 数据源是 background.js 写入的 storage.local.ar_update，面板本身不联网，
- * 打开即渲染缓存，缓存超过 30 分钟再后台刷新，避免面板卡住。
- */
 const UPDATE_KEY = 'ar_update';
 
 let updState = null;
@@ -87,7 +80,6 @@ function ago(ts) {
   return Math.floor(d / 86400000) + ' 天前';
 }
 
-// 用当前运行版本判断，避免刚覆盖更新后仍提示旧版本
 function verGt(a, b) {
   const x = String(a || '0').split('.').map((n) => parseInt(n, 10) || 0);
   const y = String(b || '0').split('.').map((n) => parseInt(n, 10) || 0);
@@ -122,7 +114,6 @@ function renderUpdate(state) {
   box.hidden = false;
   box.className = 'upd';
 
-  
   if (state.error === 'unconfigured') {
     box.className = 'upd is-err';
     tag.textContent = '未配置';
@@ -132,7 +123,6 @@ function renderUpdate(state) {
     return;
   }
 
-  // 2) 联网失败且没有历史结果
   if (state.error === 'network' && !state.latest) {
     box.className = 'upd is-err';
     tag.textContent = '离线';
@@ -142,7 +132,6 @@ function renderUpdate(state) {
     return;
   }
 
-  // 3) 有新版本
   const live = AR.runtime.getManifest().version;
   if (state.latest && verGt(state.latest, live)) {
     tag.textContent = '可更新';
@@ -156,7 +145,6 @@ function renderUpdate(state) {
     return;
   }
 
-  // 4) 已是最新
   box.className = 'upd is-ok';
   tag.textContent = '最新';
   title.textContent = 'v' + live + ' 已是最新';
@@ -174,7 +162,7 @@ async function runUpdateCheck(force) {
   try {
     const res = await AR.runtime.sendMessage({ type: 'AR_CHECK_UPDATE', force: !!force });
     if (res && res.state) renderUpdate(res.state);
-  } catch (e) { /* 后台未就绪，保留缓存展示 */ }
+  } catch (e) {  }
   btn.textContent = label;
   btn.disabled = false;
   checking = false;
@@ -186,9 +174,9 @@ async function initUpdate() {
     const got = await AR.storage.local.get(UPDATE_KEY);
     const st = got[UPDATE_KEY] || null;
     if (st) renderUpdate(st);
-    // 打开面板即问一次；是否真联网由后台的 6 小时 TTL 决定
+
     runUpdateCheck(false);
-  } catch (e) { /* ignore */ }
+  } catch (e) {  }
 }
 
 $('upd-check').addEventListener('click', () => runUpdateCheck(true));
