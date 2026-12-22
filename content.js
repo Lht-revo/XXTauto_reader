@@ -55,9 +55,12 @@
     const stored = await AR.storage.sync.get(null);
     cfg = { ...DEFAULTS, ...stored };
 
-    if (Number(cfg.interval) === 1500) {
-      cfg.interval = DEFAULTS.interval;
-      AR.storage.sync.set({ interval: DEFAULTS.interval }).catch(() => {});
+    if (!stored.intervalMigrated) {
+      if (Number(cfg.interval) === 1500) {
+        cfg.interval = DEFAULTS.interval;
+        AR.storage.sync.set({ interval: DEFAULTS.interval }).catch(() => {});
+      }
+      AR.storage.sync.set({ intervalMigrated: true }).catch(() => {});
     }
   }
   function isTop() { return window === window.top; }

@@ -151,7 +151,8 @@ function freshSession(running = false) {
     round: 1,
     loop: true,
     running: !!running,
-    finished: false
+    finished: false,
+    pendingRestart: false
   };
 }
 

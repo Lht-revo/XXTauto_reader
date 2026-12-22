@@ -7,11 +7,15 @@ const AR = (typeof browser !== 'undefined' && browser && browser.runtime &&
 const DEFAULTS = { running: true, interval: 2000, turnMode: 'auto', loop: true };
 
 async function load() {
-  const cfg = { ...DEFAULTS, ...(await AR.storage.sync.get(null)) };
+  const stored = await AR.storage.sync.get(null);
+  const cfg = { ...DEFAULTS, ...stored };
 
   if (!cfg.loop) { cfg.loop = true; await save({ loop: true }); }
 
-  if (Number(cfg.interval) === 1500) { cfg.interval = DEFAULTS.interval; await save({ interval: DEFAULTS.interval }); }
+  if (!stored.intervalMigrated) {
+    if (Number(cfg.interval) === 1500) { cfg.interval = DEFAULTS.interval; await save({ interval: DEFAULTS.interval }); }
+    await save({ intervalMigrated: true });
+  }
   $('interval').value = cfg.interval;
   setRunningUI(cfg.running);
 }

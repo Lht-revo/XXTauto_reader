@@ -59,8 +59,8 @@
     <div id="upd-tip" class="upd-tip" hidden></div>
   </div>
 
-  <h1> 自动阅读</h1>
-  <div class="sub">进入课程章节，自动阅读.如未运行请刷新页面</div>
+  <h1>自动阅读</h1>
+  <div class="sub">进入课程章节后自动阅读，如未运行请刷新页面</div>
   <div class="title">阅读数据次日更新</div>
   <button id="toggle" class="off">启动自动阅读</button>
 
@@ -68,14 +68,14 @@
     <span>每页停留(ms)</span>
     <input id="interval" type="number" value="2000" min="200" step="100" style="width:90px">
   </div>
-  <p class="hint">实际停留 = 基准 + 1~5 秒随机偏移</p>
+  <p class="hint">实际停留 = 基准 + 1~3 秒随机偏移</p>
   <p class="hint">循环阅读已开启：整章读完自动从头开始</p>
 
   <div class="row" style="margin-top:8px">
     <button id="clear" style="flex:1">恢复默认</button>
   </div>
   <div id="status" class="status">状态：待机</div>
-  <small>关闭窗口或切走标签时浏览器可能限流后台页面；如需保持速度，请让浏览器窗口停留在前台。点面板「终止」可退出插件运行。</small>
+  <small>切走标签、最小化或息屏时学习通埋点停止上报，该时段不计入阅读时长；请保持学习通页面在前台可见。点面板「终止」可退出插件运行。</small>
 
   <div class="foot">
     <span id="ver">v—</span>
